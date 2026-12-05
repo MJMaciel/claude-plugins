@@ -24,7 +24,7 @@
       "name": "python-backend",
       "source": "./plugins/python-backend",
       "description": "Python backends: repo-first stack detection, defaults as rules (uv, ruff, mypy, pytest, SQLAlchemy, pydantic-settings), simple or hexagonal architecture, framework-neutral rules with one reference per framework, library or runtime (FastAPI, SQLAlchemy, DynamoDB, AWS Lambda), and a hook that always runs ruff (plus import-linter / mypy when configured) after every .py edit.",
-      "version": "0.10.4"
+      "version": "0.11.0"
     },
     {
       "name": "git-guard",
