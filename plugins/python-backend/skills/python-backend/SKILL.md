@@ -127,14 +127,15 @@ A framework, library or runtime with no reference (Litestar, Flask, Tortoise, Pi
 
 ## 6. Lint and tests run by themselves
 
-Two hooks do this on every turn, with no questions and no permission prompts:
+Hooks do this on every turn, with no questions and no permission prompts:
 
-- **After every `.py` edit** (python-backend hook): `ruff check --fix` + `ruff format` on the file, always. It uses the project's ruff config plus the quality rules (`C90`, `PLR09`, `S`), or the skill's defaults when the project has no config. Also `lint-imports` and `mypy` when the project configures them. The file may change under you (autofix, formatting): re-read it before editing again. When the hook reports problems, fix them before anything else.
+- **After every `.py` edit** (python-backend hook): `ruff check --fix` + `ruff format` on the file, always. It uses the project's ruff config plus the quality rules (`C90`, `PLR09`, `S`), or the skill's defaults when the project has no config. It leaves out the rules that need the whole file (unused, undefined or redefined names, quoted annotations), so an import written one edit before its use stays. It also checks that every third-party import in the file is declared. The file may change under you (autofix, formatting): re-read it before editing again. When the hook reports problems, fix them before anything else.
+- **When the turn ends** (python-backend hook): if `.py` files changed since the last clean check, ruff with every rule on the changed files, then `lint-imports` and `mypy` (on the changed files) when the project configures them. They follow imports across the project, so they run once the code is complete, not after each file. The turn can't end while they fail: fix what they report, then finish again. Since layers and types are checked at the end, get them right while writing: follow the level's contracts and type every boundary as you go.
 - **When the turn ends** (tests plugin's Stop hook): if any `.py` file changed since the last passing run (by edit, shell or formatter), the test suite runs, and the turn can't end while it fails.
 
 **Change code with the Edit and Write tools**, never with shell scripts that rewrite files (`python - <<EOF … open(f).write(…)`, `sed -i`, redirections). Edit/Write work the same on any OS, show the user a diff, fail instead of clobbering when the text doesn't match, and are what the sdd spec guard watches. The lint hook also catches `.py` files changed from the shell, but only after the fact. Shell commands are for running tools (ruff, pytest, uv), not for editing code.
 
-**Never run the checks by hand to verify your work.** That means no `ruff`, `mypy`, `lint-imports` or `pytest` (or a combined command like `ruff check .; mypy …; pytest -q`) "to confirm", "before finishing" or "to report results". The hooks already ran them, or will when the turn ends, and their output reaches you. Running them again is the same check twice: it costs the user up to a minute per turn and tells you nothing new. A hook that stays silent after an edit means it found nothing.
+**Never run the checks by hand to verify your work.** That means no `ruff`, `mypy`, `lint-imports` or `pytest` (or a combined command like `ruff check .; mypy …; pytest -q`) "to confirm", "before finishing" or "to report results". The hooks already ran them, or will when the turn ends, and their output reaches you. Running them again is the same check twice: it costs the user up to a minute per turn and tells you nothing new. A hook that stays silent means it found nothing: after an edit for ruff, when the turn ends for mypy and import-linter.
 
 Run a check by hand only to **debug a failure a hook already reported**, narrowed to that failure (one test with `-k`, `mypy` on one module, `ruff check` on one file with `--show-fixes`). If you think a hook didn't run, say so to the user instead of running the checks yourself.
 
@@ -150,4 +151,4 @@ Rules for what the hooks report:
   5. The module is the project's own (a wrong import path, a renamed module) → it's a code bug, not an environment problem: fix the import.
 
   Say in one line what you installed or added. Never install into the global Python, and never `pip install` a package that isn't then declared.
-- When you changed Python files, end the turn with one line built from what the hooks already told you (e.g. "lint hook clean after the last edit"). Don't run anything to fill it in: the tests run after your last message, and their result is shown to the user then. If a hook blocks the ending, fix it and the line updates.
+- When you changed Python files, end the turn with one line built from what the hooks already told you (e.g. "ruff clean on every edit; mypy, import-linter and the tests run as I finish"). Don't run anything to fill it in: mypy, import-linter and the tests run after your last message, and their result is shown to the user then. If a hook blocks the ending, fix it and the line updates.

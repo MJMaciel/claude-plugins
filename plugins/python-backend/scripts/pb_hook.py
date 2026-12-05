@@ -1,26 +1,40 @@
 #!/usr/bin/env python3
-"""PostToolUse hook for the `python-backend` plugin: check every edited .py file.
+"""Hooks for the `python-backend` plugin: lint every edited .py file, check the project when the turn ends.
 
   python pb_hook.py init < hook_input.json   # SessionStart, UserPromptSubmit
   python pb_hook.py      < hook_input.json   # PostToolUse on Write/Edit/MultiEdit/Bash/PowerShell
+  python pb_hook.py stop < hook_input.json   # Stop
 
-Which files: the file an Edit/Write touched; after a shell command, every `.py` file in the
-project modified since the last check (modification time), so scripts that rewrite files
-can't skip the lint. For those files, with no questions asked:
-  - ruff, ALWAYS: `ruff check --fix <file>`, then `ruff format <file>`.
+PostToolUse, per file (cheap, and about that file only), with no questions asked.
+  Which files: the one an Edit/Write touched; after a shell command, every `.py` file in the project
+  modified since the last check (modification time), so scripts that rewrite files can't skip the lint.
+  - ruff, ALWAYS: `ruff check --fix <file>`, `ruff format <file>`, then `ruff check` again to report what
+    formatting didn't fix. Without the rules that judge names across the file (WHOLE_FILE_RULES): mid-write
+    they're wrong, and their fixes delete an import added before its use. Stop runs them.
       * Project has ruff config → its config, plus the quality rules (C90, PLR09, S) on top.
       * No ruff config → the skill's default rules and line length.
       Ruff comes from the project (uv.lock or .venv) when it has it, else `uvx ruff`, else PATH.
-  - import-linter, only if configured ([tool.importlinter] or .importlinter): `lint-imports`.
-  - mypy, only if configured ([tool.mypy] or mypy.ini): `mypy <file>`.
+  - every third-party import in the file is declared as a dependency (resolved in the project's .venv).
+  Exit 2 = something failed: stderr goes back to Claude, which must fix it (the edit already happened).
 
-Exit 0 = clean or not a Python file. Exit 2 = something failed: stderr goes back to Claude,
-which must fix it (the edit already happened). A tool that should run but can't also exits
-2 ("applies but can't validate → block"). Any crash exits 2. Standard library only.
+Stop, per project (checks that read the whole project, once the code is complete): if any .py file,
+pyproject.toml or a mypy/import-linter config changed since the last clean check (modification time):
+  - ruff with every rule (WHOLE_FILE_RULES included) on the changed .py files, fixing first.
+  - import-linter, only if configured ([tool.importlinter] or .importlinter): `lint-imports`.
+  - mypy, only if configured ([tool.mypy] or mypy.ini): `mypy <changed files>`.
+  Problems block stopping ({"decision": "block"}) and go back to Claude. They keep blocking while each
+  retry changes them; the same problems twice in a row (no progress: something Claude can't fix) let
+  Claude stop with a warning to the user, and the next turn checks again.
+  Why not after every edit: both follow imports across the project, so several files written in one
+  message ran them in parallel on half-written code, and they cost seconds per edit.
+
+A tool that should run but can't counts as a problem ("applies but can't validate → block"). A crash
+exits 2 (at Stop, only once in a row, so it can't loop). Standard library only.
 """
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import os
 import re
@@ -43,6 +57,9 @@ DEFAULT_RULES = "E,W,F,I,UP,B,SIM,ASYNC,RUF," + QUALITY_RULES
 DEFAULT_LINE_LENGTH = "100"
 TEST_IGNORES = "tests/**:S101,test_*.py:S101,conftest.py:S101"
 SKIP_PARTS = {".venv", "venv", "site-packages", "node_modules"}
+PROJECT_FILES = ("pyproject.toml", "mypy.ini", ".mypy.ini", ".importlinter")  # can change what Stop reports
+# Judge names across the whole file (unused/undefined/redefined, annotation quotes): Stop only, see ruff().
+WHOLE_FILE_RULES = "F401,F811,F821,F841,UP037"
 
 
 class CantRun(Exception):
@@ -115,26 +132,45 @@ def ruff_args(root: Path, tool: dict) -> tuple[list[str], list[str]]:
             ["--line-length", DEFAULT_LINE_LENGTH])
 
 
-def lint(root: Path, rels: list[str], reported: set[str]) -> list[str]:
-    """Run ruff (always), import-linter and mypy (when configured) on files of one project."""
-    tool = tool_table(root)
-    problems = []
-    ruff = runner(root, "ruff", allow_uvx=True)
-    check_extra, format_extra = ruff_args(root, tool)
-    code, check_out = run([*ruff, "check", "--fix", "--quiet", *check_extra, *rels], root)  # fixes first
-    fcode, fout = run([*ruff, "format", *format_extra, *rels], root)
-    names = ", ".join(rels)
-    if fcode:
-        problems.append(f"ruff format failed on {names}:\n{fout}")
-    if code:
-        problems.append(f"ruff check on {names} (safe fixes already applied; fix the rest by hand, "
-                        f"never with `# noqa` or by loosening the config):\n{check_out}")
+def ruff(root: Path, rels: list[str], whole: bool) -> list[str]:
+    """`ruff check --fix`, `ruff format`, then report what's left (format fixes long lines check flagged).
 
+    Not whole (per edit): skip the rules that judge names across the file. Mid-write they are wrong and
+    their fixes break code: an import added one Edit before its first use got deleted as unused (F401),
+    and `Literal["a"]` written before `from typing import Literal` lost its quotes (UP037).
+    """
+    exe = runner(root, "ruff", allow_uvx=True)
+    check_extra, format_extra = ruff_args(root, tool_table(root))
+    # Whole: still never unquote by itself, the name in front may be the missing import (F821 says so).
+    scope = ["--unfixable", "UP037"] if whole else ["--ignore", WHOLE_FILE_RULES]
+    check = [*exe, "check", "--quiet", *check_extra, *scope]
+    code, out = run([*check, "--fix", *rels], root)
+    fcode, fout = run([*exe, "format", *format_extra, *rels], root)
+    if code:
+        code, out = run([*check, *rels], root)
+    names = ", ".join(rels)
+    problems = [f"ruff format failed on {names}:\n{fout}"] if fcode else []
+    if code:
+        problems.append(f"ruff check on {names} (safe fixes and formatting already applied; fix the rest by "
+                        f"hand, never with `# noqa` or by loosening the config):\n{out}")
+    return problems
+
+
+def lint(root: Path, rels: list[str]) -> list[str]:
+    """Per edit: ruff (without the whole-file rules) and declared dependencies on files of one project."""
+    problems = ruff(root, rels, whole=False)
     undeclared = check_declared(root, rels)
     if undeclared:
         problems.append("Imported but not declared as a dependency (it works only because it happens to be "
                         "installed). Fix it now (python-backend skill, 'A missing module'):\n" + "\n".join(undeclared))
+    return problems
 
+
+def check_project(root: Path, rels: list[str], reported: set[str]) -> list[str]:
+    """At Stop: the whole-file ruff rules, then import-linter and mypy (when configured), on one project."""
+    tool = tool_table(root)
+    problems = ruff(root, rels, whole=True) if rels else []
+    names = ", ".join(rels)
     if "importlinter" in tool or (root / ".importlinter").is_file():
         code, out = run([*runner(root, "lint-imports", "import-linter"), "--no-cache"], root)
         if code:
@@ -142,6 +178,8 @@ def lint(root: Path, rels: list[str], reported: set[str]) -> list[str]:
                             + out)
 
     if "mypy" in tool or (root / "mypy.ini").is_file() or (root / ".mypy.ini").is_file():
+        if not rels:
+            return problems
         code, out = run([*runner(root, "mypy"), *rels], root)
         if code:
             out, missing = split_missing_modules(out, root)
@@ -350,18 +388,30 @@ def own_module(root: Path, module: str) -> bool:
     return any((base / top).is_dir() or (base / f"{top}.py").is_file() for base in (root, root / "src"))
 
 
-def lint_by_project(files: list[Path], data: dict) -> list[str]:
+def by_project(files: list[Path], data: dict, names: tuple[str, ...] = ()) -> dict[Path, list[str]]:
+    """Group .py files (plus files with these exact names) by project root, as project-relative paths."""
     groups: dict[Path, list[str]] = {}
     for f in files:
-        if f.suffix in {".py", ".pyi"} and f.is_file() and not SKIP_PARTS & set(f.parts):
+        if (f.suffix in {".py", ".pyi"} or f.name in names) and f.is_file() and not SKIP_PARTS & set(f.parts):
             root = project_root(f, data)
             if root is not None:
                 groups.setdefault(root, []).append(f.relative_to(root).as_posix())
+    return {root: sorted(set(rels)) for root, rels in groups.items()}
+
+
+def lint_by_project(files: list[Path], data: dict) -> list[str]:
+    problems = []
+    for root, rels in by_project(files, data).items():
+        problems += lint(root, rels)
+    return problems
+
+
+def check_projects(files: list[Path], data: dict) -> list[str]:
     state = load_state(data)
     reported = set(state.get("reported_missing", []))
     problems = []
-    for root, rels in groups.items():
-        problems += lint(root, sorted(set(rels)), reported)
+    for root, rels in by_project(files, data, PROJECT_FILES).items():
+        problems += check_project(root, [r for r in rels if r.endswith((".py", ".pyi"))], reported)
     if reported != set(state.get("reported_missing", [])):
         save_state(data, {**load_state(data), "reported_missing": sorted(reported)})
     return problems
@@ -402,12 +452,12 @@ def save_since(data: dict, since: float) -> None:
     save_state(data, {**load_state(data), "since": since})
 
 
-def changed_since(root: Path, since: float) -> list[Path]:
+def changed_since(root: Path, since: float, names: tuple[str, ...] = ()) -> list[Path]:
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
         for name in filenames:
-            if name.endswith((".py", ".pyi")):
+            if name.endswith((".py", ".pyi")) or name in names:
                 f = Path(dirpath) / name
                 try:
                     if f.stat().st_mtime > since:
@@ -440,28 +490,67 @@ def check(data: dict) -> list[str]:
 
 
 def init(data: dict) -> int:
-    if load_since(data) is None:
-        save_since(data, time.time())
+    state, now = load_state(data), time.time()
+    save_state(data, {**state, "since": state.get("since", now), "checked": state.get("checked", now)})
     return 0
+
+
+def stop(data: dict) -> int:
+    """Whole-project checks on what changed since the last clean run; block while they fail and progress."""
+    # Its own clock: `since` (the shell lint's) moves after every shell command, so files written before the
+    # last one would be skipped here. Not initialized (enabled or updated mid-session): check everything once.
+    cutoff = float(load_state(data).get("checked", 0.0))
+    files = changed_since(project_dir(data), cutoff, PROJECT_FILES)
+    if not files:
+        return 0
+    started = time.time()
+    problems = check_projects(files, data)
+    if not problems:
+        save_state(data, {k: v for k, v in {**load_state(data), "checked": started}.items() if k != "blocked"})
+        return 0
+    text = "\n\n".join(problems)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    state = load_state(data)
+    if data.get("stop_hook_active") and state.get("blocked") == digest:
+        save_state(data, {k: v for k, v in state.items() if k != "blocked"})  # no progress: allow, recheck next turn
+        print(json.dumps({"systemMessage": "Python checks still fail and the last attempt changed nothing, so "
+                                           "Claude was allowed to stop. Don't rely on these changes yet:\n\n" + text}))
+        return 0
+    save_state(data, {**state, "blocked": digest})
+    print(json.dumps({"decision": "block", "reason": (
+        "The project's Python checks fail after this turn's changes. Fix them before finishing (edit code with "
+        "Edit/Write, not shell scripts). Never silence them: no `# type: ignore`, `# noqa`, `Any` to dodge a "
+        "type, or loosened ruff/mypy/import-linter config without asking the user. If a failure isn't caused by your change, "
+        "say so to the user instead.\n\n" + text)}))
+    return 0
+
+
+def fail(mode: str, data: dict, message: str) -> int:
+    """Block with the message; at Stop only once in a row, so a broken tool can't keep Claude from stopping."""
+    if mode == "stop" and data.get("stop_hook_active"):
+        print(json.dumps({"systemMessage": message}))
+        return 0
+    print(message, file=sys.stderr)
+    return 2
 
 
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "post"
+    data: dict = {}
     try:
         data = json.load(sys.stdin)
         if mode == "init":
             return init(data)
+        if mode == "stop":
+            return stop(data)
         problems = check(data)
     except CantRun as exc:
-        print(f"python-backend hook can't validate this change: {exc}. Tell the user.", file=sys.stderr)
-        return 2
+        return fail(mode, data, f"python-backend hook can't validate this change: {exc}. Tell the user.")
     except subprocess.TimeoutExpired as exc:
-        print(f"python-backend hook timed out running `{' '.join(exc.cmd)}`. Tell the user.", file=sys.stderr)
-        return 2
+        return fail(mode, data, f"python-backend hook timed out running `{' '.join(exc.cmd)}`. Tell the user.")
     except Exception as exc:  # fail closed
-        print(f"python-backend hook crashed ({type(exc).__name__}: {exc}). Tell the user the hook is broken.",
-              file=sys.stderr)
-        return 2
+        return fail(mode, data, f"python-backend hook crashed ({type(exc).__name__}: {exc}). Tell the user the "
+                                "hook is broken.")
     if problems:
         print("python-backend checks failed after this change. Fix them before moving on (edit code with "
               "Edit/Write, not shell scripts):\n\n" + "\n\n".join(problems), file=sys.stderr)
@@ -470,5 +559,6 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

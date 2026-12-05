@@ -1,5 +1,5 @@
 {
-  "description": "After every .py change (Edit/Write, or any .py modified by a shell command), run ruff check --fix + ruff format always, plus import-linter / mypy when configured; failures go back to Claude.",
+  "description": "After every .py change (Edit/Write, or any .py modified by a shell command), run ruff check --fix + ruff format on the file always and check its imports are declared. When the turn ends, if .py files changed since the last clean check, run import-linter and mypy when configured; failures go back to Claude and block stopping while they make progress.",
   "hooks": {
     "PostToolUse": [
       {
@@ -9,6 +9,17 @@
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" pb_hook.py",
             "timeout": 300
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" pb_hook.py stop",
+            "timeout": 600
           }
         ]
       }

@@ -13,6 +13,10 @@ uv add --dev pytest ruff mypy import-linter
 
 Then the web framework and data access library settled in the Stack: the reference SKILL.md's table points to for each has the setup; for one without a reference, its own docs. Drop what the project doesn't need (e.g. no database → no data access library). Every new dependency is confirmed with the user first.
 
+Write config files (`pyproject.toml`, `compose.yaml`, `.env.example`…) with the Write tool, after the generator that creates them (e.g. `uv init`) has run.
+
+A Compose file for local services gets a top-level `name:` with the project's name: by default Compose names everything after the folder, so a leftover container or volume from an earlier project in a folder of the same name gets reused, with its data. Before the first `docker compose up`, list what's running (`docker ps -a`, `docker volume ls`): if a name or a port is taken, pick another and tell the user; never start, stop or attach to a container or volume this project didn't create.
+
 ## pyproject.toml sections
 
 ```toml
