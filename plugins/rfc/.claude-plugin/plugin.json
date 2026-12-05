@@ -1,0 +1,5 @@
+{
+  "name": "rfc",
+  "version": "0.2.3",
+  "description": "Write concise RFCs: problem, solution, rejected alternatives, with tables and Mermaid diagrams."
+}

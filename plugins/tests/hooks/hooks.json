@@ -1,0 +1,26 @@
+{
+  "description": "Remember when the session started; at Stop, run the tests if any file of an applicable test runner (pytest: .py, vitest: .ts/.js) changed since its last passing run, and block stopping while they fail (max 3 times in a row).",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" tests_hook.py init", "timeout": 30 }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" tests_hook.py init", "timeout": 30 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" tests_hook.py stop", "timeout": 600 }
+        ]
+      }
+    ]
+  }
+}

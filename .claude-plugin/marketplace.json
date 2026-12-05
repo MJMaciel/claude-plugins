@@ -1,0 +1,48 @@
+{
+  "name": "plugins",
+  "owner": {
+    "name": "MJMaciel"
+  },
+  "metadata": {
+    "description": "Personal Claude Code plugins (RFC, architecture, TDD, verification).",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "rfc",
+      "source": "./plugins/rfc",
+      "description": "Write concise RFCs: problem, solution, rejected alternatives, with tables and Mermaid diagrams.",
+      "version": "0.2.3"
+    },
+    {
+      "name": "sdd",
+      "source": "./plugins/sdd",
+      "description": "Spec-driven development: size each change, one short spec per feature in specs/, stack profile in CLAUDE.md, ask before editing code without a spec.",
+      "version": "0.12.2"
+    },
+    {
+      "name": "python-backend",
+      "source": "./plugins/python-backend",
+      "description": "Python backends: repo-first stack detection, defaults as rules (uv, ruff, mypy, pytest, SQLAlchemy, pydantic-settings), simple or hexagonal architecture, framework-neutral rules with one reference per framework, library or runtime (FastAPI, SQLAlchemy, DynamoDB, AWS Lambda), and a hook that always runs ruff (plus import-linter / mypy when configured) after every .py edit.",
+      "version": "0.10.4"
+    },
+    {
+      "name": "git-guard",
+      "source": "./plugins/git-guard",
+      "description": "Git is read-only for Claude: blocks every git command that changes the repository (add, rm, mv, commit, checkout, push, stash...); status, diff, log and other reads are allowed.",
+      "version": "0.1.3"
+    },
+    {
+      "name": "tests",
+      "source": "./plugins/tests",
+      "description": "Claude can't stop while changed code has failing tests: a Stop hook runs each test runner that applies (pytest, vitest) when its files changed since its last passing run.",
+      "version": "0.1.4"
+    },
+    {
+      "name": "typescript",
+      "source": "./plugins/typescript",
+      "description": "TypeScript projects, frontend first: repo-first stack detection, defaults as rules (Node LTS, pnpm, Biome, tsc strict, Vitest, dependency-cruiser), Next.js App Router + Tailwind conventions, explains TS decisions as it goes, and a hook that always runs Biome (plus tsc / dependency-cruiser when configured) after every TS/JS edit.",
+      "version": "0.4.2"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "name": "typescript",
+  "version": "0.4.2",
+  "description": "TypeScript projects, explained as it goes: repo-first stack detection, defaults as rules (Node LTS, pnpm, Biome, tsc strict, Vitest, dependency-cruiser), frontend conventions (Next.js App Router + Tailwind) and a hook that always runs Biome (plus tsc / dependency-cruiser when configured) after every TS/JS edit."
+}

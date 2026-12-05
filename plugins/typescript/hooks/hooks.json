@@ -1,0 +1,39 @@
+{
+  "description": "After every TS/JS change (Edit/Write, or any TS/JS file modified by a shell command), run Biome check --write always (or the project's own ESLint/Prettier when it uses them instead), plus tsc --noEmit when tsconfig.json exists and dependency-cruiser when configured; failures go back to Claude.",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" ts_hook.py",
+            "timeout": 300
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" ts_hook.py init",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" ts_hook.py init",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

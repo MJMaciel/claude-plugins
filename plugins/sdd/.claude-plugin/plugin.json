@@ -1,0 +1,5 @@
+{
+  "name": "sdd",
+  "version": "0.12.2",
+  "description": "Spec-driven development: size each change, keep one short spec per feature in specs/, keep the project's stack in CLAUDE.md, and ask before editing code without a spec."
+}

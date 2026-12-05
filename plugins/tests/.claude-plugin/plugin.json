@@ -1,0 +1,5 @@
+{
+  "name": "tests",
+  "version": "0.1.4",
+  "description": "Claude can't stop while changed code has failing tests: a Stop hook runs each test runner that applies (pytest, vitest) when its files changed since its last passing run."
+}

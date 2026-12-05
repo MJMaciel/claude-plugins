@@ -1,0 +1,18 @@
+{
+  "description": "Gate every write to rfcs/: read-only outside an RFC session, validate the RFC before it is written, block shell writes, and fail closed if the validator cannot run.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/scripts/run.sh\" validate_rfc.py --hook",
+            "onFailure": "block",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

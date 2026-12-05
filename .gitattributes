@@ -1,0 +1,3 @@
+# LF everywhere: hooks run through `sh`, and a run.sh checked out with CRLF (git's default on Windows)
+# fails with "$'\r': command not found".
+* text=auto eol=lf

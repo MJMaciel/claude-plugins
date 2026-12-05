@@ -1,0 +1,5 @@
+{
+  "name": "python-backend",
+  "version": "0.10.4",
+  "description": "Python backends: repo-first stack detection, defaults as rules (uv, ruff, mypy, pytest, SQLAlchemy, pydantic-settings), two architecture levels (simple or hexagonal), framework-neutral rules with one reference per framework, library or runtime (FastAPI, SQLAlchemy, DynamoDB, AWS Lambda)."
+}
