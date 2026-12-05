@@ -41,8 +41,8 @@
     {
       "name": "typescript",
       "source": "./plugins/typescript",
-      "description": "TypeScript projects, frontend first: repo-first stack detection, defaults as rules (Node LTS, pnpm, Biome, tsc strict, Vitest, dependency-cruiser), Next.js App Router + Tailwind conventions, explains TS decisions as it goes, and a hook that always runs Biome (plus tsc / dependency-cruiser when configured) after every TS/JS edit.",
-      "version": "0.4.2"
+      "description": "TypeScript projects, explained as it goes: repo-first stack detection, defaults as rules (Node LTS, pnpm, Biome, tsc strict, Vitest, dependency-cruiser), frontend conventions (Next.js App Router + Tailwind), backend conventions (framework-neutral rules, simple or hexagonal levels enforced by dependency-cruiser, one reference per library: Fastify, Drizzle) and a hook that always runs Biome (plus tsc / dependency-cruiser when configured) after every TS/JS edit.",
+      "version": "0.5.0"
     }
   ]
 }

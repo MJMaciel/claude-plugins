@@ -1,27 +1,38 @@
 #!/usr/bin/env python3
-"""PostToolUse hook for the `typescript` plugin: check every edited TS/JS file.
+"""Hooks for the `typescript` plugin: lint every edited TS/JS file, check the project when the turn ends.
 
   python ts_hook.py init < hook_input.json   # SessionStart, UserPromptSubmit
   python ts_hook.py      < hook_input.json   # PostToolUse on Write/Edit/MultiEdit/Bash/PowerShell
+  python ts_hook.py stop < hook_input.json   # Stop
 
-Which files: the file an Edit/Write touched; after a shell command, every TS/JS file in the project
-modified since the last check (modification time), so scripts that rewrite files can't skip the lint.
-A project is the nearest folder with a package.json. For its files, with no questions asked:
-  - lint + format, ALWAYS:
-      * biome.json(c) in the project → `biome check --write` with the project's config.
-      * no Biome config but an ESLint config → the project's own `prettier --write` (when it has a
-        Prettier config) and `eslint --fix`. The repo wins.
-      * neither → `biome check --write` with the skill's defaults (local Biome, else `npx @biomejs/biome@2`).
-  - tsc, only if tsconfig.json exists: `tsc --noEmit -p tsconfig.json` on the whole project. In Next.js
-    projects, `next typegen` runs first when a file under app/ changed or .next/types is missing.
+A project is the nearest folder with a package.json. With no questions asked:
+
+PostToolUse, per file (cheap, and only the file can change): lint + format, ALWAYS.
+  Which files: the one an Edit/Write touched; after a shell command, every TS/JS file in the project
+  modified since the last check (modification time), so scripts that rewrite files can't skip the lint.
+    * biome.json(c) in the project → `biome check --write` with the project's config.
+    * no Biome config but an ESLint config → the project's own `prettier --write` (when it has a
+      Prettier config) and `eslint --fix`. The repo wins.
+    * neither → `biome check --write` with the skill's defaults (local Biome, else `npx @biomejs/biome@2`).
+  Exit 2 = something failed: stderr goes back to Claude, which must fix it (the edit already happened).
+
+Stop, per project (whole-project checks, once the code is complete): if any TS/JS file, tsconfig.json or
+package.json changed since the last clean check (modification time):
+  - tsc, only if tsconfig.json exists: `tsc --noEmit -p tsconfig.json`. In Next.js projects,
+    `next typegen` runs first when a file under app/ changed or .next/types is missing.
   - dependency-cruiser, only if configured (.dependency-cruiser.*): `depcruise` on src/ (or the project).
+  Problems block stopping ({"decision": "block"}) and go back to Claude. They keep blocking while each
+  retry changes them; the same problems twice in a row (no progress: something Claude can't fix) let
+  Claude stop with a warning to the user, and the next turn checks again.
+  Why not after every edit: tsc and dependency-cruiser read the whole project (~4 s), and several files
+  written in one message ran them in parallel on half-written code, reporting errors that weren't there.
 
-Exit 0 = clean or not a TS/JS file. Exit 2 = something failed: stderr goes back to Claude, which must
-fix it (the edit already happened). A tool that should run but can't also exits 2 ("applies but can't
-validate → block"). Any crash exits 2. Standard library only.
+A tool that should run but can't counts as a problem ("applies but can't validate → block"). A crash
+exits 2 (at Stop, only once in a row, so it can't loop). Standard library only.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -47,6 +58,8 @@ ESLINT_CONFIGS = tuple(f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts", 
 PRETTIER_CONFIGS = tuple(f".prettierrc{e}" for e in ("", ".json", ".yml", ".yaml", ".js", ".cjs", ".mjs", ".toml")) + \
     tuple(f"prettier.config.{e}" for e in ("js", "cjs", "mjs", "ts"))
 DEPCRUISE_CONFIGS = tuple(f".dependency-cruiser.{e}" for e in ("js", "cjs", "mjs", "json"))
+EMPTY_CRUISE = re.compile(r"\(0 modules, ")
+PROJECT_FILES = ("tsconfig.json", "package.json")  # changing them can change what tsc/depcruise report
 LOCKFILES = [("pnpm-lock.yaml", "pnpm install"), ("yarn.lock", "yarn install"), ("bun.lock", "bun install"),
              ("bun.lockb", "bun install"), ("package-lock.json", "npm install")]
 
@@ -192,15 +205,19 @@ def boundaries(root: Path, pkg: dict) -> list[str]:
     target = "src" if (root / "src").is_dir() else "."
     code, out = run([*require_local(root, pkg, "depcruise", "dependency-cruiser"), "--config", config.name,
                      "--output-type", "err", target], root)
+    if "missing-tsc-transpiler" in out or EMPTY_CRUISE.search(out):
+        # e.g. TypeScript 7.0 lacks the compiler API dependency-cruiser needs: it cruises nothing and "passes"
+        return ["dependency-cruiser checked nothing (0 modules cruised), so the layer rules aren't enforced. If it "
+                "names a TypeScript version it supports, install that version as a devDependency yourself (e.g. "
+                f"`pnpm add -D typescript@^6`), no need to ask:\n{out}"]
     if code == 0:
         return []
     return ["dependency-cruiser rules are broken (fix the design, don't loosen the rules):\n" + out]
 
 
-def check_project(root: Path, rels: list[str]) -> list[str]:
-    pkg = package_json(root)
+def guarded(*steps) -> list[str]:
     problems = []
-    for step in (lambda: lint_format(root, pkg, rels), lambda: typecheck(root, pkg, rels), lambda: boundaries(root, pkg)):
+    for step in steps:
         try:
             problems += step()
         except NotInstalled as exc:
@@ -208,19 +225,34 @@ def check_project(root: Path, rels: list[str]) -> list[str]:
     return problems
 
 
-def check_files(files: list[Path]) -> list[str]:
+def by_project(files: list[Path], names: tuple[str, ...] = ()) -> dict[Path, list[str]]:
+    """Group TS/JS files (plus files with these exact names) by project root, as project-relative paths."""
     groups: dict[Path, list[str]] = {}
     for f in files:
-        if f.suffix not in EXTENSIONS or not f.is_file() or SKIP_DIRS & set(f.parts):
+        if not (f.suffix in EXTENSIONS or f.name in names) or not f.is_file() or SKIP_DIRS & set(f.parts):
             continue
         if f.name == "next-env.d.ts":  # generated by Next.js, rewritten on every build
             continue
         root = project_root(f)
         if root is not None:
             groups.setdefault(root, []).append(f.relative_to(root).as_posix())
+    return {root: sorted(set(rels)) for root, rels in groups.items()}
+
+
+def lint_files(files: list[Path]) -> list[str]:
     problems = []
-    for root, rels in groups.items():
-        problems += check_project(root, sorted(set(rels)))
+    for root, rels in by_project(files).items():
+        pkg = package_json(root)
+        problems += guarded(lambda: lint_format(root, pkg, rels))
+    return problems
+
+
+def check_projects(files: list[Path]) -> list[str]:
+    problems = []
+    for root, rels in by_project(files, PROJECT_FILES).items():
+        pkg = package_json(root)
+        code = [r for r in rels if r.endswith(EXTENSIONS)]
+        problems += guarded(lambda: typecheck(root, pkg, code), lambda: boundaries(root, pkg))
     return problems
 
 
@@ -235,24 +267,37 @@ def state_file(data: dict) -> Path:
     return STATE_DIR / f"{sid}.json"
 
 
+def load_state(data: dict) -> dict:
+    try:
+        state = json.loads(state_file(data).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def save_state(data: dict, **changes) -> None:
+    state = {k: v for k, v in {**load_state(data), **changes}.items() if v is not None}
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    state_file(data).write_text(json.dumps(state), encoding="utf-8")
+
+
 def load_since(data: dict) -> float | None:
     try:
-        return float(json.loads(state_file(data).read_text(encoding="utf-8"))["since"])
-    except (OSError, ValueError, KeyError, TypeError):
+        return float(load_state(data)["since"])
+    except (KeyError, ValueError, TypeError):
         return None
 
 
 def save_since(data: dict, since: float) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    state_file(data).write_text(json.dumps({"since": since}), encoding="utf-8")
+    save_state(data, since=since)
 
 
-def changed_since(root: Path, since: float) -> list[Path]:
+def changed_since(root: Path, since: float, names: tuple[str, ...] = ()) -> list[Path]:
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")]
         for name in filenames:
-            if name.endswith(EXTENSIONS):
+            if name.endswith(EXTENSIONS) or name in names:
                 f = Path(dirpath) / name
                 try:
                     if f.stat().st_mtime > since:
@@ -271,38 +316,70 @@ def check(data: dict) -> list[str]:
         file = Path(raw)
         if not file.is_absolute():
             file = Path(data.get("cwd") or ".") / file
-        return check_files([file.resolve()])
+        return lint_files([file.resolve()])
     if tool in SHELL_TOOLS:
         since = load_since(data)
         if since is None:  # not initialized (plugin enabled mid-session): start tracking now
             save_since(data, time.time())
             return []
         files = changed_since(project_dir(data), since)
-        problems = check_files(files) if files else []
+        problems = lint_files(files) if files else []
         save_since(data, time.time())  # after the fixes, so the formatter's own rewrites aren't re-checked
         return problems
     return []
 
 
+def stop(data: dict) -> int:
+    """Whole-project checks on what changed since the last clean run; block while they fail and progress."""
+    # Its own clock: `since` (the shell lint's) moves after every shell command, so files written before the
+    # last one would be skipped here.
+    # Not initialized (plugin enabled or updated mid-session): check every file once rather than skip.
+    cutoff = load_state(data).get("checked", 0.0)
+    files = changed_since(project_dir(data), float(cutoff), PROJECT_FILES)
+    if not files:
+        return 0
+    started = time.time()
+    problems = check_projects(files)
+    if not problems:
+        save_state(data, checked=started, blocked=None)
+        if by_project(files, PROJECT_FILES):
+            print(json.dumps({"systemMessage": "TypeScript: tsc and dependency-cruiser clean after this turn's changes"}))
+        return 0
+    text = "\n\n".join(problems)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    if data.get("stop_hook_active") and load_state(data).get("blocked") == digest:
+        save_state(data, blocked=None)  # no progress since the last block: let Claude stop, check again next turn
+        print(json.dumps({"systemMessage": "TypeScript checks still fail and the last attempt changed nothing, so "
+                                           "Claude was allowed to stop. Don't rely on these changes yet:\n\n" + text}))
+        return 0
+    save_state(data, blocked=digest)
+    print(json.dumps({"decision": "block", "reason": (
+        "The project's TypeScript checks fail after this turn's changes. Fix them before finishing (edit code "
+        "with Edit/Write, not shell scripts). Never silence them: no `any`, `as` casts, `!`, `@ts-ignore` or "
+        "loosened tsconfig/dependency-cruiser rules. If a failure isn't caused by your change, say so to the "
+        "user instead.\n\n" + text)}))
+    return 0
+
+
 def main() -> int:
     mode = sys.argv[1] if len(sys.argv) > 1 else "post"
+    data: dict = {}
     try:
         data = json.load(sys.stdin)
+        if mode == "stop":
+            return stop(data)
         if mode == "init":
-            if load_since(data) is None:
-                save_since(data, time.time())
+            state, now = load_state(data), time.time()
+            save_state(data, since=state.get("since", now), checked=state.get("checked", now))
             return 0
         problems = check(data)
     except CantRun as exc:
-        print(f"typescript hook can't validate this change: {exc}. Tell the user.", file=sys.stderr)
-        return 2
+        return fail(mode, data, f"typescript hook can't validate this change: {exc}. Tell the user.")
     except subprocess.TimeoutExpired as exc:
-        print(f"typescript hook timed out running `{' '.join(map(str, exc.cmd))}`. Tell the user.", file=sys.stderr)
-        return 2
+        return fail(mode, data, f"typescript hook timed out running `{' '.join(map(str, exc.cmd))}`. Tell the user.")
     except Exception as exc:  # fail closed
-        print(f"typescript hook crashed ({type(exc).__name__}: {exc}). Tell the user the hook is broken.",
-              file=sys.stderr)
-        return 2
+        return fail(mode, data, f"typescript hook crashed ({type(exc).__name__}: {exc}). Tell the user the hook "
+                                "is broken.")
     if problems:
         print("typescript checks failed after this change. Fix them before moving on (edit code with Edit/Write, "
               "not shell scripts):\n\n" + "\n\n".join(problems), file=sys.stderr)
@@ -310,6 +387,16 @@ def main() -> int:
     return 0
 
 
+def fail(mode: str, data: dict, message: str) -> int:
+    """Block with the message; at Stop only once in a row, so a broken tool can't keep Claude from stopping."""
+    if mode == "stop" and data.get("stop_hook_active"):
+        print(json.dumps({"systemMessage": message}))
+        return 0
+    print(message, file=sys.stderr)
+    return 2
+
+
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())
